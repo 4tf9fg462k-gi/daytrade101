@@ -1,4 +1,71 @@
-# daytrade101
+# Day Trade 101
+
+A standalone research dashboard for US-listed stocks and ETFs. Enter a Yahoo symbol and press Enter, or use a quick button. NVDA loads by default. No credentials or market data files are required.
+
+## Run locally
+
+Use Python 3.12 in a fresh directory containing the three files.
+
+```sh
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m streamlit run day_trade_101.py
+```
+
+On Windows PowerShell use `.venv\Scripts\Activate.ps1` for activation.
+
+## Streamlit Community Cloud
+
+Put the three files at the root of a new GitHub repository. In Community Cloud, create an app from that repository, choose its branch, set the main file to `day_trade_101.py`, select Python 3.12 under Advanced settings and deploy. Leave secrets empty. Review Yahoo's terms and data redistribution rights before sharing publicly. yfinance is an unofficial interface intended for personal research. Shared hosting can trigger throttling.
+
+## Reading the dashboard
+
+- Yahoo Finance supplies seven days of 1-minute regular-session history when available. The displayed price is the last available completed bar close. Yahoo labels bars by start time. All times are Eastern. Age measures elapsed time since that label at refresh, not time since the last trade.
+- The dashboard reruns every 60 seconds while connected. Price and options cache lifetimes are 45 and 55 seconds. Status is evaluated at refresh and can change between refreshes. Yahoo may delay or revise data. A recent timestamp cannot guarantee an executable quote.
+- The NYSE calendar handles weekends, holidays, early closes and daylight saving. A current signal requires an open regular session, a same-day bar aged at least 60 and less than 120 seconds, and all model inputs. Outside these conditions the signal is off. Historical scores remain available. Individual halts and unscheduled closures may be absent from the calendar.
+- The app aligns data to scheduled minutes without filling gaps. Duplicate timestamps, nonfinite or inconsistent OHLCV, nonpositive prices and negative volume are invalid. yfinance can convert unavailable volume to zero, so zero volume is treated as unknown. A gap blocks scores for the rest of that session to protect cumulative VWAP. With clean history the first possible score follows 49 completed minutes, at 10:19 ET. Sparse symbols can have no scores.
+- Five-minute candles use first open, highest high, lowest low, last close and summed volume in complete clock-aligned groups of five. Studies always use one-minute bars. Score Δ is the change in points over five minutes.
+- Options use the nearest returned expiration. By side, the app sums reported volume and open interest and takes median implied volatility above 0.0001 in decimal units, shown as a percentage. This filter excludes tiny placeholder values. Missing fields can make totals partial. Retrieval time is distinct from quote time. Options never enter the model.
+
+## Exact provisional model
+
+All calculations reset each session. Subscripts denote minutes. Let C, H, L and V be unadjusted close, high, low and volume. Write T for hyperbolic tangent and r(k) for ln(C_t / C_(t-k)). Volatility s is the larger of 0.0001 and the sample standard deviation (ddof 1) of the previous 30 one-minute log returns through t−1. The floor is one basis point. Each component lies in [−100, 100].
+
+| Component | Weight | Equation |
+|---|---:|---|
+| Momentum M | 35% | 100 T((r(1) + (r(5) − r(1))/√4 + (r(15) − r(5))/√10) / (3s)) |
+| VWAP gap W | 30% | 100 T(ln(C_t / VWAP_t) / (s√15)) |
+| Relative volume R | 20% | 100 T(r(5)/(s√5)) T(max(RVOL − 1, 0)) |
+| Trend D | 15% | 50 [(RSI − 50)/50 + T((MACD − Signal)/(C s))] evaluated entirely at t−15 |
+
+VWAP = Σ[V(H+L+C)/3] / ΣV from the open through t. The 15-minute volatility scale is fixed for comparability with momentum. RVOL divides the trailing five-minute volume sum by the median of valid five-minute sums ending at the same Eastern clock minute on strictly earlier sessions in the download. At least two prior windows and a positive denominator are required.
+
+RSI uses ΔC, gain = max(ΔC,0), loss = max(−ΔC,0). Smooth each recursively with α = 1/14. RSI = 100 × smoothed gain / (smoothed gain + smoothed loss), or 50 when both vanish. Require 14 changes. MACD = EMA12(C) − EMA26(C). Signal = EMA9(MACD). EMA uses α = 2/(period+1). All smoothers start at the first valid input, update as α × input + (1−α) × previous and hide outputs until the full period is observed.
+
+Momentum separates the last 1, preceding 4 and preceding 10 minutes. Trend uses the reading before that window and shares one weight across RSI and MACD. Volume contributes only for excess activity. These choices limit overlap. VWAP and directional volume still depend on price, so the components remain correlated.
+
+**Score = 0.35 M + 0.30 W + 0.20 R + 0.15 D**. No missing component is reweighted. Bands use unrounded values.
+
+| Band | Score |
+|---|---|
+| Strong Bull | ≥ 60 |
+| Bullish | ≥ 20 and < 60 |
+| Neutral | > −20 and < 20 |
+| Bearish | > −60 and ≤ −20 |
+| Strong Bear | ≤ −60 |
+
+## Historical evaluation
+
+For each scored minute t and each h in 5, 15 and 30 minutes, measure 100 × (C_(t+h)/C_t − 1). Forward prices are joined only after scoring. Exclude missing endpoints, gaps and overnight pairs. Each table reports observed bands, sample count, arithmetic mean, median and fraction with the predicted sign. Flat moves miss directional calls. Neutral has no direction. Positive returns always mean price rose.
+
+Overlapping samples are dependent. The rolling history changes the available baseline as older sessions drop out. These close-to-close observations assume no execution delay and exclude spreads, costs and slippage. They do not estimate tradable profit. Weights and cutoffs remain provisional pending longer, independent out-of-sample testing across symbols and market conditions.
+
+## Original project notes
+
+Current repository: [daytrade101](https://github.com/4tf9fg462k-gi/daytrade101). The notes below retain the original working name.
+
+### daytrade101
 daytrade tracking
 this is to record work process for future reference:
 - 网页名称： Day Trade 101
