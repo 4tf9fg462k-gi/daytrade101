@@ -23,14 +23,15 @@ Put the three files at the root of a new GitHub repository. In Community Cloud, 
 
 - Yahoo Finance supplies seven days of 1-minute regular-session history when available. The displayed price is the last available completed bar close. Yahoo labels bars by start time. All times are Eastern. Age measures elapsed time since that label at refresh, not time since the last trade.
 - The dashboard reruns every 60 seconds while connected. Price and options cache lifetimes are 45 and 55 seconds. Status is evaluated at refresh and can change between refreshes. Yahoo may delay or revise data. A recent timestamp cannot guarantee an executable quote.
-- The NYSE calendar handles weekends, holidays, early closes and daylight saving. A current signal requires an open regular session, a same-day bar aged at least 60 and less than 120 seconds, and all model inputs. Outside these conditions the signal is off. Historical scores remain available. Individual halts and unscheduled closures may be absent from the calendar.
-- The app aligns data to scheduled minutes without filling gaps. Duplicate timestamps, nonfinite or inconsistent OHLCV, nonpositive prices and negative volume are invalid. yfinance can convert unavailable volume to zero, so zero volume is treated as unknown. A gap blocks scores for the rest of that session to protect cumulative VWAP. With clean history the first possible score follows 49 completed minutes, at 10:19 ET. Sparse symbols can have no scores.
+- The NYSE calendar handles weekends, holidays, early closes and daylight saving. A current signal requires an open regular session, a same-day bar aged at least 60 and less than 120 seconds, and sufficient coverage as defined below. Outside these conditions the signal is off. Historical scores remain available. Individual halts and unscheduled closures may be absent from the calendar.
+- The app aligns data to scheduled minutes without filling gaps. Duplicate timestamps and invalid OHLC leave gaps. Missing, nonpositive or invalid volume is unknown and does not invalidate prices. Session VWAP uses only observed positive volume and valid prices. RVOL needs complete five-minute windows. Data quality reports session gaps, unknown volume and available components.
+- A score requires a valid close, at least 12 observed closes in the last 16 scheduled session minutes and at least 45% of component weight (the combined VWAP gap and trend weights). Missing components contribute no points. Partial scores have a smaller possible range.
 - Five-minute candles use first open, highest high, lowest low, last close and summed volume in complete clock-aligned groups of five. Studies always use one-minute bars. Score Δ is the change in points over five minutes.
 - Options use the nearest returned expiration. By side, the app sums reported volume and open interest and takes median implied volatility above 0.0001 in decimal units, shown as a percentage. This filter excludes tiny placeholder values. Missing fields can make totals partial. Retrieval time is distinct from quote time. Options never enter the model.
 
 ## Exact provisional model
 
-All calculations reset each session. Subscripts denote minutes. Let C, H, L and V be unadjusted close, high, low and volume. Write T for hyperbolic tangent and r(k) for ln(C_t / C_(t-k)). Volatility s is the larger of 0.0001 and the sample standard deviation (ddof 1) of the previous 30 one-minute log returns through t−1. The floor is one basis point. Each component lies in [−100, 100].
+RSI and MACD use all available valid closes across sessions. Volatility also uses prior sessions but excludes overnight returns and returns across gaps. Other price windows reset at the open. Subscripts denote minutes. Let C, H, L and V be unadjusted close, high, low and volume. Write T for hyperbolic tangent and r(k) for ln(C_t / C_(t-k)). Volatility s is the larger of 0.0001 and the sample standard deviation (ddof 1) of the valid one-minute log returns in the previous 30 scheduled minutes (minimum 10 returns) through t−1. The floor is one basis point. Each component lies in [−100, 100].
 
 | Component | Weight | Equation |
 |---|---:|---|
@@ -57,7 +58,7 @@ Momentum separates the last 1, preceding 4 and preceding 10 minutes. Trend uses 
 
 ## Historical evaluation
 
-For each scored minute t and each h in 5, 15 and 30 minutes, measure 100 × (C_(t+h)/C_t − 1). Forward prices are joined only after scoring. Exclude missing endpoints, gaps and overnight pairs. Each table reports observed bands, sample count, arithmetic mean, median and fraction with the predicted sign. Flat moves miss directional calls. Neutral has no direction. Positive returns always mean price rose.
+For each scored minute t and each h in 5, 15 and 30 minutes, measure 100 × (C_(t+h)/C_t − 1). Forward prices are joined only after scoring. Exclude missing endpoints and overnight pairs. Interior gaps do not change the horizon. Each table reports observed bands, sample count, arithmetic mean, median and fraction with the predicted sign. Flat moves miss directional calls. Neutral has no direction. Positive returns always mean price rose.
 
 Overlapping samples are dependent. The rolling history changes the available baseline as older sessions drop out. These close-to-close observations assume no execution delay and exclude spreads, costs and slippage. They do not estimate tradable profit. Weights and cutoffs remain provisional pending longer, independent out-of-sample testing across symbols and market conditions.
 

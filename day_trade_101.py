@@ -43,25 +43,23 @@ def bars(raw, hours, clock):
             continue
         idx = pd.date_range(start, stop, freq="min", inclusive="left").tz_convert(ET)
         data = raw.loc[~raw.index.duplicated(keep=False)].reindex(idx)
-        valid = (np.isfinite(data).all(axis=1) & (data.Low > 0) & (data.Volume >= 0)
+        valid = (np.isfinite(data[FIELDS[:-1]]).all(axis=1) & (data.Low > 0)
                  & (data.High >= data[["Open","Close"]].max(axis=1))
                  & (data.Low <= data[["Open","Close"]].min(axis=1)))
         if not valid.any():
             continue
         data.loc[~valid] = np.nan
-        data.loc[data.Volume == 0, "Volume"] = np.nan
-        data["Complete"] = (valid & data.Volume.notna()).cummin()
+        data["Volume"] = data.Volume.where(np.isfinite(data.Volume) & (data.Volume > 0))
         sessions.append(data)
     if not sessions:
         raise ValueError("No usable bars")
     return pd.concat(sessions)
 
 
-def features(d):
-    d = d.copy()
-    c, v = d.Close, d.Volume
-    typical = (d.High+d.Low+c)/3
-    d["VWAP"] = (typical*v).cumsum(skipna=False)/v.cumsum(skipna=False).replace(0,np.nan)
+def studies(data):
+    # Warm up across sessions on actual observations, then align to clock minutes.
+    d = data.copy()
+    c = d.Close.dropna()
     def ema(x, n):
         return x.ewm(span=n, adjust=False, min_periods=n).mean()
     move = c.diff()
@@ -69,10 +67,20 @@ def features(d):
     loss = (-move).clip(lower=0).ewm(alpha=1/14, adjust=False, min_periods=14).mean()
     d["RSI"] = (100*gain/(gain+loss)).mask(gain+loss == 0, 50)
     d["MACD"] = ema(c,12)-ema(c,26)
-    d["Signal"] = ema(d.MACD,9)
-    d.loc[~d.Complete, ["RSI","MACD","Signal"]] = np.nan
+    d["Signal"] = ema(d.MACD.dropna(),9)
+    return d
+
+
+def features(d):
+    d = d.copy()
+    c, v = d.Close, d.Volume
+    typical = (d.High+d.Low+c)/3
+    # Only observed trades enter either sum. No price or volume is imputed.
+    traded = v.dropna()
+    vwap = (typical.loc[traded.index]*traded).cumsum()/traded.cumsum()
+    d["VWAP"] = vwap.reindex(d.index, method="ffill").where(c.notna())
     d["V5"] = v.rolling(5).sum()
-    s = np.log(c).diff().rolling(30).std().shift().clip(lower=.0001)
+    s = d.Volatility
     r = {n: np.log(c/c.shift(n)) for n in (1,5,15)}
     z = (r[1]+(r[5]-r[1])/2+(r[15]-r[5])/np.sqrt(10))/(3*s)
     d["Momentum"] = 100*np.tanh(z)
@@ -84,13 +92,22 @@ def features(d):
 
 
 def model(data):
+    data = studies(data)
+    # Exclude overnight moves and returns spanning gaps.
+    returns = np.log(data.Close).groupby(data.index.date).diff()
+    data["Volatility"] = returns.rolling(30, min_periods=10).std().shift().clip(lower=.0001)
     d = pd.concat([features(g) for _,g in data.groupby(data.index.date)])
     baseline = d.V5.groupby(d.index.time).transform(
         lambda x: x.shift().expanding(min_periods=2).median())
     d["RVOL"] = d.V5/baseline.replace(0,np.nan)
     d["Relative volume"] = 100*d.Direction*np.tanh((d.RVOL-1).clip(lower=0))
-    d.loc[~d.Complete | (d.Volume <= 0), list(WEIGHTS)] = np.nan
-    d["Score"] = d[list(WEIGHTS)].dot(pd.Series(WEIGHTS))
+    parts = d[list(WEIGHTS)]
+    weights = pd.Series(WEIGHTS)
+    coverage = parts.notna().mul(weights).sum(axis=1)
+    recent = d.Close.notna().groupby(d.index.date).transform(
+        lambda x: x.rolling(16, min_periods=12).sum())
+    enough = d.Close.notna() & (recent >= 12) & (coverage >= WEIGHTS["VWAP gap"] + WEIGHTS["Trend"])
+    d["Score"] = parts.mul(weights).sum(axis=1, min_count=1).where(enough)
     x = d.Score
     d["Band"] = pd.Series(np.select([x<=-60,x<=-20,x<20,x<60],LABELS[:-1],
                                      default=LABELS[-1]),index=d.index).where(x.notna())
@@ -98,7 +115,7 @@ def model(data):
 
 
 def outcomes(d, horizon):
-    future = d.Close.where(d.Complete & (d.Volume>0)).groupby(d.index.date).shift(-horizon)
+    future = d.Close.groupby(d.index.date).shift(-horizon)
     ret = 100*(future/d.Close-1)
     rows = []
     for band in LABELS[::-1]:
@@ -199,18 +216,22 @@ def dashboard(symbol):
     st.markdown(f"**{symbol}　 /　 {status}{stale}**　 ·　 Yahoo bar start "
                 f"{stamp:%b %d, %Y %H:%M %Z}　 ·　 Age {age//60:,}m {age%60:02}s　 ·　 Refresh 60s")
     if reason:
-        st.warning("Current signal off · Historical readings only. " +
-                   ("Need 49 uninterrupted minutes, positive latest volume and two prior volume windows."
-                    if reason=="Incomplete inputs" else reason))
-    missing = today.Volume.isna().sum()
-    if missing:
-        st.warning(f"{missing} missing, zero-volume or invalid session minutes. Scores stop at the first gap.")
+        st.warning(f"Current signal off · Historical readings only. {reason}")
+    missing = today.Close.isna().sum()
+    unknown = (today.Close.notna() & today.Volume.isna()).sum()
+    count = last[list(WEIGHTS)].notna().sum()
+    quality = "Partial" if missing or unknown or count < len(WEIGHTS) else "Good"
+    if reason:
+        quality = reason
+    st.caption(f"Data quality · {quality} · {missing} missing or invalid minutes · "
+               f"{unknown} with unknown or zero volume · {count}/{len(WEIGHTS)} score components")
+    show_score = reason != "Stale data"
     cols = st.columns(4)
     card(cols[0],"LAST CLOSE",f"${last.Close:,.2f}")
-    card(cols[1],"HISTORICAL SCORE" if reason else "BULL / BEAR",fmt(last.Score,"+.1f"),BLUE)
+    card(cols[1],"HISTORICAL SCORE" if reason else "BULL / BEAR",fmt(last.Score if show_score else np.nan,"+.1f"),BLUE)
     card(cols[2],"CURRENT SIGNAL","Off" if reason else last.Band,
          GOLD if reason or last.Band=="Neutral" else GREEN if last.Score>0 else RED)
-    card(cols[3],"5 MIN SCORE Δ",fmt(view.Score.diff(5).iloc[-1],"+.1f"))
+    card(cols[3],"5 MIN SCORE Δ",fmt(view.Score.diff(5).iloc[-1] if show_score else np.nan,"+.1f"))
     for col,(name,w) in zip(st.columns(4),WEIGHTS.items()):
         value = last[name]
         card(col,f"{name.upper()}　{w:.0%}",fmt(value,"+.1f"),
