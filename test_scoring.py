@@ -1,9 +1,10 @@
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
 
-from day_trade_101 import ET, FIELDS, WEIGHTS, bars, gate, model
+from day_trade_101 import ET, FIELDS, WEIGHTS, bars, gate, history, model
 
 
 class Scoring(unittest.TestCase):
@@ -52,3 +53,36 @@ class Scoring(unittest.TestCase):
         self.assertTrue(np.isfinite(d.Score.iloc[-1]))
         self.assertIsNone(gate(self.hours,self.clock,d.index[-1],d.iloc[-1]))
         self.assertEqual(gate(self.hours,self.clock,d.index[-2],d.iloc[-2]), "Stale data")
+
+    def test_cache_never_promotes_partial_minute(self):
+        with patch("day_trade_101.yf.Ticker") as ticker:
+            ticker.return_value.history.return_value = self.raw
+            snapshot = history("TEST", self.clock.floor("min"))
+            refreshed = history("TEST", self.clock.floor("min") + pd.Timedelta(minutes=1))
+            self.assertEqual(refreshed.index[-1], self.raw.index[160])
+        later = self.clock + pd.Timedelta(minutes=1)
+        d = model(bars(snapshot, self.hours, later))
+        stamp = d.Close.last_valid_index()
+        self.assertEqual(stamp, self.raw.index[159])
+        self.assertEqual(gate(self.hours, later, stamp, d.loc[stamp]), "Stale data")
+
+    def test_partial_score_with_only_momentum(self):
+        raw = self.raw.iloc[120:].copy()
+        raw["Volume"] = np.nan
+        d = self.run_model(raw)
+        last = d.iloc[-1]
+        self.assertTrue(d[["Volume", "VWAP", "RVOL"]].isna().all().all())
+        self.assertAlmostEqual(last.Score, .35 * last.Momentum)
+        self.assertTrue(pd.isna(d.Score.iloc[14]))
+        self.assertTrue(pd.isna(d.RSI.iloc[13]))
+        self.assertTrue(np.isfinite(d.RSI.iloc[14]))
+        self.assertTrue(pd.isna(d.MACD.iloc[24]))
+        self.assertTrue(np.isfinite(d.MACD.iloc[25]))
+        self.assertTrue(pd.isna(d.Signal.iloc[32]))
+        self.assertTrue(np.isfinite(d.Signal.iloc[33]))
+
+    def test_sparse_recent_prices_disable_score(self):
+        raw = self.raw.drop(self.raw.index[146:151])
+        last = self.run_model(raw).iloc[-1]
+        self.assertTrue(np.isfinite(last.Momentum))
+        self.assertTrue(pd.isna(last.Score))

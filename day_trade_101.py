@@ -25,13 +25,14 @@ def schedule(day):
 
 
 @st.cache_data(ttl=45, show_spinner=False)
-def history(symbol):
+def history(symbol, cutoff):
+    # A cached snapshot must never promote a forming bar after rollover.
     ticker = yf.Ticker(symbol)
     data = ticker.history(period="7d", interval="1m", auto_adjust=False,
                           prepost=False, keepna=True, timeout=10)
     if data.empty or str(data.index.tz) not in (ET, "US/Eastern"):
         raise ValueError("Unsupported market or missing bars")
-    return data[FIELDS].sort_index()
+    return data.loc[data.index < cutoff, FIELDS].sort_index()
 
 
 def bars(raw, hours, clock):
@@ -103,10 +104,9 @@ def model(data):
     d["Relative volume"] = 100*d.Direction*np.tanh((d.RVOL-1).clip(lower=0))
     parts = d[list(WEIGHTS)]
     weights = pd.Series(WEIGHTS)
-    coverage = parts.notna().mul(weights).sum(axis=1)
     recent = d.Close.notna().groupby(d.index.date).transform(
         lambda x: x.rolling(16, min_periods=12).sum())
-    enough = d.Close.notna() & (recent >= 12) & (coverage >= WEIGHTS["VWAP gap"] + WEIGHTS["Trend"])
+    enough = d.Close.notna() & (recent >= 12) & d.Volatility.notna()
     d["Score"] = parts.mul(weights).sum(axis=1, min_count=1).where(enough)
     x = d.Score
     d["Band"] = pd.Series(np.select([x<=-60,x<=-20,x<20,x<60],LABELS[:-1],
@@ -130,7 +130,7 @@ def outcomes(d, horizon):
 def gate(hours, clock, stamp, row):
     if not ((hours.market_open<=clock)&(clock<hours.market_close)).any():
         return "Market closed"
-    if stamp.date()!=clock.date() or not 60 <= (clock-stamp).total_seconds() < 120:
+    if stamp != clock.floor("min") - pd.Timedelta(minutes=1) or stamp.date() != clock.date():
         return "Stale data"
     if pd.isna(row.Score):
         return "Incomplete inputs"
@@ -196,7 +196,7 @@ def fmt(value, spec=".2f"):
 @st.fragment(run_every=60)
 def dashboard(symbol):
     try:
-        raw = history(symbol)
+        raw = history(symbol, now().floor("min"))
         clock = now()
         hours = schedule(clock.date())
         d = model(bars(raw,hours,clock))
@@ -219,12 +219,14 @@ def dashboard(symbol):
         st.warning(f"Current signal off · Historical readings only. {reason}")
     missing = today.Close.isna().sum()
     unknown = (today.Close.notna() & today.Volume.isna()).sum()
-    count = last[list(WEIGHTS)].notna().sum()
+    available = last[list(WEIGHTS)].notna()
+    count = available.sum()
+    coverage = sum(weight for name, weight in WEIGHTS.items() if available[name])
     quality = "Partial" if missing or unknown or count < len(WEIGHTS) else "Good"
-    if reason:
+    if reason and reason != "Market closed":
         quality = reason
     st.caption(f"Data quality · {quality} · {missing} missing or invalid minutes · "
-               f"{unknown} with unknown or zero volume · {count}/{len(WEIGHTS)} score components")
+               f"{unknown} with unknown or zero volume · {count}/{len(WEIGHTS)} score components ({coverage:.0%} weight)")
     show_score = reason != "Stale data"
     cols = st.columns(4)
     card(cols[0],"LAST CLOSE",f"${last.Close:,.2f}")
