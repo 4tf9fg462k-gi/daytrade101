@@ -38,7 +38,7 @@ def bars(raw, hours, clock):
     # Reindex to exchange minutes so shifts never jump across missing bars.
     sessions = []
     for start, end in hours[["market_open", "market_close"]].itertuples(index=False):
-        stop = min(end, clock.floor("min"))
+        stop = min(end, clock.tz_convert(start.tz).floor("min"))
         if stop <= start:
             continue
         idx = pd.date_range(start, stop, freq="min", inclusive="left").tz_convert(ET)
